@@ -107,8 +107,15 @@ h2{font-size:1.25rem;line-height:1.2;letter-spacing:-.015em;margin:28px 0 10px}
 .res{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .res div{display:grid;gap:2px;padding:12px;border-radius:12px;background:var(--raised)}
 .res small{color:var(--muted);font-size:.8125rem}.res b{font-size:1.25rem;letter-spacing:-.02em}
-#add{display:grid;grid-template-columns:1fr 100px;gap:8px}
-#add button{grid-column:1/-1}
+#add{display:grid;gap:10px}
+#add label{display:grid;gap:6px;color:var(--muted);font-size:.8125rem}
+#add label input{color:var(--text)}
+#pick{justify-content:flex-start;font-weight:600}
+.lg .nm{display:grid;text-align:left;padding:6px 0;min-height:48px;align-content:center}
+.lg .nm small{color:var(--muted);font-size:.75rem}
+.lg .val{display:grid;text-align:right;font-size:.875rem}
+.lg .val small{font-size:.75rem;color:var(--muted)}.lg .val small.g{color:var(--up)}.lg .val small.r{color:var(--down)}
+.sum{text-align:center;margin-bottom:8px}
 .lg{display:flex;align-items:center;gap:10px;min-height:48px;border-top:.5px solid var(--line)}
 .lg i{width:10px;height:10px;border-radius:50%;flex:none}
 .lg span{font-size:.875rem}.lg .nm{flex:1;overflow-wrap:anywhere;min-width:0}
@@ -246,9 +253,11 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
         <h2>Mein Depot</h2>
         <div class="card pad">
           <form id="add">
-            <input id="pn" placeholder="Name, z. B. MSCI World" aria-label="Name" required enterkeyhint="next">
-            <input id="pv" type="number" inputmode="decimal" min="1" step="any" placeholder="Euro" aria-label="Betrag in Euro" required>
-            <button class="btn primary press">Hinzufügen</button>
+            <button class="btn press" id="pick" type="button" aria-haspopup="dialog"><svg class="i"><use href="#i-search"/></svg><span id="picked">Wert wählen …</span></button>
+            <label>Investiert in €<input id="pv" type="number" inputmode="decimal" min="0.01" step="any" placeholder="z. B. 100" required></label>
+            <label id="buywrap" hidden>Kaufkurs in € je Stück<input id="pk" type="number" inputmode="decimal" min="0" step="any" placeholder="leer = Kurs jetzt"></label>
+            <p class="sub" id="pickinfo" role="status">Krypto bekommt live Gewinn und Verlust. Aktien und ETFs zählen mit deinem Betrag.</p>
+            <button class="btn primary press" id="addbtn">Hinzufügen</button>
           </form>
           <div id="pie"></div>
         </div>
@@ -502,27 +511,78 @@ function scenario(){
 }
 $("#scen").oninput=scenario;
 const COL=["#ff9f0a","#0a84ff","#30d158","#bf5af2","#ff453a","#64d2ff","#ffd60a","#ff375f"];
+/* Depot: {s: Symbol, a: investierter Betrag, u: Stück (nur Krypto in Euro)} */
+const coin=s=>/^BINANCE:\w+EUR$/.test(s)?s.slice(8):null;
+const ticker=s=>s.split(":").pop();
+const eur=n=>n.toLocaleString("de-DE",{style:"currency",currency:"EUR"});
+const price={};let chosen=null;
+function depot(){
+  let d=store.get("port2",null);
+  if(!d){ /* alte Einträge (nur Text) übernehmen */
+    const all=Object.values(LIST).flat();
+    d=store.get("port",[]).map(([n,a])=>({s:all.find(x=>x[1].toLowerCase()===String(n).trim().toLowerCase())?.[0]||String(n),a,u:null}));
+    store.set("port2",d);
+  }
+  return d;
+}
+async function getPrice(c){
+  try{const p=+(await(await fetch(BN+"ticker/price?symbol="+c)).json()).price;if(p>0){price[c]={p,at:Date.now()};return p}}catch{}
+  return null;
+}
+async function refreshPrices(){
+  const need=[...new Set(depot().filter(x=>x.u&&coin(x.s)).map(x=>coin(x.s)))].filter(c=>!price[c]||Date.now()-price[c].at>55000);
+  if(need.length){await Promise.all(need.map(getPrice));pie()}
+}
 function pie(){
-  const d=store.get("port",[]),box=$("#pie");
-  if(!d.length)return box.replaceChildren(el("p","sub","Noch leer. Trag oben ein, wo dein Geld liegt. Gespeichert wird nur auf diesem Gerät."));
-  const sum=d.reduce((a,x)=>a+x[1],0);let at=0;
+  const d=depot(),box=$("#pie");
+  if(!d.length)return box.replaceChildren(el("p","sub","Noch leer. Wähl oben einen Wert. Gespeichert wird nur auf diesem Gerät."));
+  const rows=d.map(x=>{const c=coin(x.s),live=x.u&&c&&price[c];return {...x,live:!!live,value:live?x.u*price[c].p:x.a}});
+  const sum=rows.reduce((a,x)=>a+x.value,0);let at=0;
   const ring=el("div","donut");ring.setAttribute("role","img");ring.setAttribute("aria-label","Verteilung deines Depots");
-  ring.style.background=`conic-gradient(${d.map((x,i)=>`${COL[i%8]} ${at}% ${at+=x[1]/sum*100}%`)})`;
-  ring.append(el("span","",sum.toLocaleString("de-DE")+" €"));
-  box.replaceChildren(ring,...d.map((x,i)=>{
+  ring.style.background=`conic-gradient(${rows.map((x,i)=>`${COL[i%8]} ${at}% ${at+=x.value/sum*100}%`)})`;
+  ring.append(el("span","",eur(sum)));
+  const head=el("div","sum"),lv=rows.filter(x=>x.live);
+  if(lv.length){const g=lv.reduce((a,x)=>a+x.value-x.a,0);head.append(el("b",g>=0?"g":"r",`${g>=0?"+":""}${eur(g)}`),el("p","sub","Gewinn/Verlust deiner Krypto, ohne Gebühren"))}
+  if(rows.some(x=>!x.live))head.append(el("p","sub","Ohne Live-Kurs zählt dein investierter Betrag."));
+  box.replaceChildren(ring,head,...rows.map((x,i)=>{
     const row=el("div","lg"),dot=el("i");dot.style.background=COL[i%8];
-    const del=btn("press",()=>{d.splice(i,1);store.set("port",d);pie()});del.innerHTML='<svg class="i"><use href="#i-x"/></svg>';del.setAttribute("aria-label",x[0]+" löschen");
-    row.append(dot,el("span","nm",x[0]),el("span","sub",x[1].toLocaleString("de-DE")+" €"),el("span","",Math.round(x[1]/sum*100)+" %"),del);return row;
+    const nm=btn("nm press",()=>{if(x.s.includes(":")){load(x.s);show("chart");scrollTo(0,0)}});
+    nm.append(el("span","",ticker(x.s)),el("small","",(nameOf(x.s)===x.s?"":nameOf(x.s)+" · ")+Math.round(x.value/sum*100)+" %"));
+    const val=el("span","val");val.append(el("span","",eur(x.value)));
+    if(x.live){const p=(x.value/x.a-1)*100;val.append(el("small",p>=0?"g":"r",pct(p)))}else val.append(el("small","","investiert"));
+    const del=btn("press",()=>{d.splice(i,1);store.set("port2",d);pie()});del.innerHTML='<svg class="i"><use href="#i-x"/></svg>';del.setAttribute("aria-label",ticker(x.s)+" löschen");
+    row.append(dot,nm,val,del);return row;
   }));
 }
-$("#add").onsubmit=e=>{e.preventDefault();const d=store.get("port",[]);d.push([$("#pn").value,+$("#pv").value]);store.set("port",d);e.target.reset();document.activeElement.blur();pie()};
+function choose(s){
+  chosen=s.trim().toUpperCase();
+  const c=coin(chosen);
+  $("#picked").textContent=ticker(chosen)+(nameOf(chosen)===chosen?"":" · "+nameOf(chosen));
+  $("#buywrap").hidden=!c;$("#pk").value="";
+  const info=$("#pickinfo");info.textContent=c?"Kurs wird geladen …":"Kein freier Live-Kurs: Es zählt dein Betrag.";
+  if(c)getPrice(c).then(p=>{if(coin(chosen)===c)info.textContent=p?`Kurs jetzt: ${num(p)} €`:"Kurs nicht geladen. Gib den Kaufkurs ein, sonst zählt nur dein Betrag."});
+}
+$("#pick").onclick=()=>openSearch(choose);
+$("#add").onsubmit=async e=>{
+  e.preventDefault();
+  if(!chosen)return openSearch(choose);
+  const s=chosen,a=+$("#pv").value,c=coin(s),own=+$("#pk").value;
+  $("#addbtn").disabled=true;
+  const k=c?(own>0?own:await getPrice(c)):null;
+  if(c&&own>0&&!price[c])await getPrice(c);
+  const d=depot(),u=k?a/k:null,old=d.find(x=>x.s===s&&!!x.u===!!u);
+  if(old){old.a+=a;if(u)old.u+=u}else d.push({s,a,u});
+  store.set("port2",d);
+  e.target.reset();chosen=null;$("#picked").textContent="Wert wählen …";$("#buywrap").hidden=true;
+  $("#pickinfo").textContent="Hinzugefügt.";$("#addbtn").disabled=false;document.activeElement.blur();pie();
+};
 
 /* ---------- Navigation ---------- */
 function render(){
   if(view==="chart"){drawChart();once("info",symbol,()=>widget($("#info"),"symbol-info",{symbol}));drawDetail()}
   if(view==="markt")drawMarket();
   if(view==="live"){if(W.t)drawMore();else drawMore(),liveLoad()}
-  if(view==="plan")scenario();
+  if(view==="plan"){scenario();refreshPrices()}
 }
 const pos={};
 function show(v){
@@ -535,7 +595,8 @@ document.querySelectorAll("[role=tab]").forEach(t=>t.onclick=()=>t.dataset.v===v
 
 /* ---------- Suche ---------- */
 const dlg=$("#search"),q=$("#q"),list=$("#list");let sel=-1;
-function pick(s){dlg.close();load(s);show("chart");scrollTo(0,0)}
+let onPick=null;
+function pick(s){dlg.close();if(onPick)return onPick(s);load(s);show("chart");scrollTo(0,0)}
 function suggest(){
   const t=q.value.trim().toLowerCase(),out=[];sel=-1;
   const row=(s,n,sub)=>{const b=btn("",()=>pick(s));b.append(el("span","",n),el("small","",sub));return b};
@@ -543,8 +604,8 @@ function suggest(){
   if(t)out.push(el("h3","","Eigenes Symbol"),row(q.value.trim(),`„${q.value.trim().toUpperCase()}“ laden`,"z. B. NYSE:V"));
   list.replaceChildren(...out);list.scrollTop=0;
 }
-function openSearch(){q.value="";suggest();dlg.showModal();q.focus()}
-$("#open").onclick=openSearch;$("#cancel").onclick=()=>dlg.close();
+function openSearch(cb){onPick=typeof cb==="function"?cb:null;q.value="";suggest();dlg.showModal();q.focus()}
+$("#open").onclick=()=>openSearch();$("#cancel").onclick=()=>dlg.close();
 dlg.onclick=e=>{if(e.target===dlg)dlg.close()};
 q.oninput=suggest;
 q.onkeydown=e=>{
@@ -571,7 +632,7 @@ document.querySelector('[data-v="chart"]').setAttribute("aria-selected","true");
 load(symbol);
 let rt,lastW=innerWidth;
 addEventListener("resize",()=>{clearTimeout(rt);rt=setTimeout(()=>{if(innerWidth===lastW)return;lastW=innerWidth;render()},200)});
-setInterval(()=>{if(view==="live"&&!document.hidden)liveLoad()},60000);
+setInterval(()=>{if(document.hidden)return;if(view==="live")liveLoad();if(view==="plan")refreshPrices()},60000);
 setTimeout(()=>{$("#warn").hidden=!!$("#chart iframe")},8000);
 </script>
 </body>
